@@ -325,14 +325,16 @@ const $=s=>document.querySelector(s),T=(bn,en)=>appLoc==='en-GB'?en:bn;
 const set=(s,bn,en)=>{const e=$(s);if(e)e.textContent=T(bn,en)};
 set('#preview>.hint','শুধু নিজের বা অনুমতি থাকা ভিডিও ডাউনলোড করুন।','Only download videos you own or have permission to save.');
 set('#progress>.hint','ডাউনলোড শেষ না হওয়া পর্যন্ত অ্যাপটি খোলা রাখুন।','Keep the app open until the download finishes.');
-set('#complete h2','ডাউনলোড সম্পন্ন','Download complete');
+set('#complete .card h2','ডাউনলোড সম্পন্ন','Download complete');
 set('#complete p','ভিডিওটি অ্যাপের লাইব্রেরিতে রাখা হয়েছে।','The file is in your app library.');
 set('#files .card .desc','ডাউনলোড করা ভিডিও নিচে থাকবে। ডিভাইস থেকেও যোগ করতে পারেন।','Downloads appear below. You can also add files from your device.');
 set('#terms .card .desc:last-child','ডাউনলোড প্ল্যাটফর্মের পরিবর্তনে বন্ধ হতে পারে।','Downloads can stop working when a platform changes.');
 set('#privacy .card .desc','ডাউনলোডের জন্য ভিডিও URL TriSave সার্ভারে পাঠানো হয়। সার্ভারে ফাইল সাময়িকভাবে থাকে।','Video URLs are sent to the TriSave server, which holds files temporarily.');
+set('#privacy>.hint','প্রশ্ন থাকলে অ্যাপ নির্মাতার সাথে যোগাযোগ করুন।','Contact the app maker with any questions.');
 set('#about .statuspill','v1.1','v1.1');
 document.querySelectorAll('#platform .statuspill,#progress>.tile').forEach(e=>e.remove());
-$('#pausebtn').hidden=true;window.toggleJob=()=>{};
+$('#pausebtn').hidden=true;
+document.querySelectorAll('#security [onclick^="stShow"]').forEach(b=>{const c=b.closest('.card');b.remove();if(c.querySelector('h3').nextElementSibling.querySelector('.tileicon').textContent==='⌁')c.remove()});window.toggleJob=()=>{};
 const save=document.createElement('button');save.className='btn full';save.style.marginBottom='10px';save.textContent=T('ডিভাইসে সেভ করুন','Save to device');$('#complete .split').before(save);
 const api=async(path,opt)=>{let r;try{r=await fetch(path,opt)}catch(e){throw Error(T('সার্ভারে পৌঁছানো যাচ্ছে না','Cannot reach the server'))}
  const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||T('সার্ভার চালু নেই (server.py)','Server is not running (server.py)'));return d};
