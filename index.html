@@ -249,7 +249,7 @@ sheet.onclick=async e=>{const a=e.target.dataset.a;if(!a)return;const x=item;she
  if(a==='rename'){const n=prompt('নতুন নাম',x.name);if(n&&n.trim()){x.name=n.trim();await dbRequest('readwrite',s=>s.put(x));renderFiles();toast('নাম পরিবর্তন হয়েছে')}}
  if(a==='share'){try{const f=new File([x.blob],x.name,{type:x.type});if(navigator.canShare&&navigator.canShare({files:[f]}))await navigator.share({files:[f],title:x.name});else{const u=URL.createObjectURL(x.blob);Object.assign(document.createElement('a'),{href:u,download:x.name}).click();setTimeout(()=>URL.revokeObjectURL(u),1500)}}catch(err){if(err.name!=='AbortError')toast('শেয়ার করা যায়নি')}}
  if(a==='delete')hAsk('এই ভিডিওটি মুছবেন?',async()=>{await dbRequest('readwrite',s=>s.delete(x.id));renderFiles()})};
-$('#clearCache').onclick=async()=>{try{if(!('caches' in window))return toast('এই ব্রাউজারে ক্যাশ পাওয়া যায়নি');if(!navigator.onLine)return toast('এখনো সংযোগ নেই');const k=await caches.keys();await Promise.all(k.map(n=>caches.delete(n)));await(await caches.open('trisave-v2')).addAll(['./','index.html','manifest.webmanifest','icons/icon-192.png','icons/icon-512.png','icons/apple-touch-icon.png']);toast(k.length?'ক্যাশ পরিষ্কার হয়েছে':'মোছার মতো ক্যাশ নেই')}catch(e){toast('ক্যাশ মোছা যায়নি')}};
+$('#clearCache').onclick=async()=>{try{if(!('caches' in window))return toast('এই ব্রাউজারে ক্যাশ পাওয়া যায়নি');if(!navigator.onLine)return toast('এখনো সংযোগ নেই');const k=await caches.keys();await Promise.all(k.map(n=>caches.delete(n)));await(await caches.open('trisave-v3')).addAll(['./','index.html','manifest.webmanifest','icons/icon-192.png','icons/icon-512.png','icons/apple-touch-icon.png']);toast(k.length?'ক্যাশ পরিষ্কার হয়েছে':'মোছার মতো ক্যাশ নেই')}catch(e){toast('ক্যাশ মোছা যায়নি')}};
 const low=$('[aria-label="লো মেমোরি"]'),sync=()=>document.documentElement.classList.toggle('lowmem',low.classList.contains('on'));
 new MutationObserver(sync).observe(low,{attributes:true,attributeFilter:['class']});sync();
 })();
@@ -316,6 +316,76 @@ const clip=async ask=>{if(!on('অটো ক্লিপবোর্ড'))return
  const u=(await navigator.clipboard.readText()).trim(),box=$('#homeurl');if(detect(u)&&!box.value){box.value=u;toast('লিংক পেস্ট হয়েছে')}}catch(e){}};
 $('[aria-label="অটো ক্লিপবোর্ড"]').addEventListener('click',()=>clip(true));
 addEventListener('focus',()=>clip());clip();
+})();
+</script>
+<script>
+// Real downloads through server.py
+(()=>{
+const $=s=>document.querySelector(s),T=(bn,en)=>appLoc==='en-GB'?en:bn;
+const set=(s,bn,en)=>{const e=$(s);if(e)e.textContent=T(bn,en)};
+set('#preview>.hint','শুধু নিজের বা অনুমতি থাকা ভিডিও ডাউনলোড করুন।','Only download videos you own or have permission to save.');
+set('#progress>.hint','ডাউনলোড শেষ না হওয়া পর্যন্ত অ্যাপটি খোলা রাখুন।','Keep the app open until the download finishes.');
+set('#complete h2','ডাউনলোড সম্পন্ন','Download complete');
+set('#complete p','ভিডিওটি অ্যাপের লাইব্রেরিতে রাখা হয়েছে।','The file is in your app library.');
+set('#files .card .desc','ডাউনলোড করা ভিডিও নিচে থাকবে। ডিভাইস থেকেও যোগ করতে পারেন।','Downloads appear below. You can also add files from your device.');
+set('#terms .card .desc:last-child','ডাউনলোড প্ল্যাটফর্মের পরিবর্তনে বন্ধ হতে পারে।','Downloads can stop working when a platform changes.');
+set('#privacy .card .desc','ডাউনলোডের জন্য ভিডিও URL TriSave সার্ভারে পাঠানো হয়। সার্ভারে ফাইল সাময়িকভাবে থাকে।','Video URLs are sent to the TriSave server, which holds files temporarily.');
+set('#about .statuspill','v1.1','v1.1');
+document.querySelectorAll('#platform .statuspill,#progress>.tile').forEach(e=>e.remove());
+$('#pausebtn').hidden=true;window.toggleJob=()=>{};
+const save=document.createElement('button');save.className='btn full';save.style.marginBottom='10px';save.textContent=T('ডিভাইসে সেভ করুন','Save to device');$('#complete .split').before(save);
+const api=async(path,opt)=>{let r;try{r=await fetch(path,opt)}catch(e){throw Error(T('সার্ভারে পৌঁছানো যাচ্ছে না','Cannot reach the server'))}
+ const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||T('সার্ভার চালু নেই (server.py)','Server is not running (server.py)'));return d};
+const post=(path,body)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+
+// title and thumbnail on the preview screen
+const oldGo=window.go;let seq=0;
+window.go=(id,mode)=>{oldGo(id,mode);if(id==='preview')info()};
+async function info(){const n=++seq,url=lastUrl,box=$('#videopreview');box.style.background='';
+ set('#previewmeta','তথ্য আনা হচ্ছে…','Fetching details…');set('#validationmsg','✓ লিংকের ফরম্যাট সঠিক।','✓ Valid link format.');
+ try{const d=await post('api/info',{url});if(n!==seq)return;
+  $('#previewtitle').textContent=d.title||url;
+  $('#previewmeta').textContent=d.duration?Math.floor(d.duration/60)+':'+String(Math.floor(d.duration%60)).padStart(2,'0'):'';
+  if(/^https:/.test(d.thumbnail))box.style.background=`linear-gradient(#fffb,#fffb),url(${JSON.stringify(d.thumbnail)}) center/cover`;
+ }catch(e){if(n===seq)$('#previewmeta').textContent=e.message}}
+
+let current=null;
+const show=(pct,status)=>{jobPct=pct;$('#jobbar').style.width=pct+'%';$('#jobpercent').textContent=pct+'%';$('#jobstatus').textContent=status};
+window.enqueueDownload=async()=>{
+ if(!lastUrl)return toast(T('আগে একটি সঠিক লিংক দিন','Enter a valid link first'));
+ if(current)return go('progress');
+ const wifi=document.querySelectorAll('#settings .seg')[1].children[0].classList.contains('on');
+ if(wifi&&navigator.connection?.type==='cellular')return toast(T('মোবাইল ডেটায় ডাউনলোড বন্ধ আছে','Downloads are off on mobile data'));
+ const job=current={stop:new AbortController()};
+ jobPlatform=currentPlatform;jobCancelled=false;show(0,T('চলছে','Running'));
+ $('#jobtitle').textContent=jobPlatform;$('#jobdesc').textContent=T('সার্ভারে ভিডিও প্রস্তুত হচ্ছে…','Preparing on the server…');go('progress');
+ try{
+  job.id=(await post('api/jobs',{url:lastUrl,quality:$('#quality').value,format:$('#format').value})).id;
+  let fails=0;
+  for(;;){
+   if(job.stop.signal.aborted){api('api/jobs/'+job.id,{method:'DELETE'}).catch(()=>{});return}
+   let d;try{d=await api('api/jobs/'+job.id);fails=0}catch(e){if(++fails>20)throw e}
+   if(d){if(d.status==='error'||d.status==='cancelled')throw Error(d.error);show(Math.min(90,Math.round(d.progress*.9)),T('চলছে','Running'));if(d.status==='done')break}
+   await new Promise(r=>setTimeout(r,1000));
+  }
+  $('#jobdesc').textContent=T('ফোনে আনা হচ্ছে…','Transferring to your device…');
+  const r=await fetch('api/jobs/'+job.id+'/file',{signal:job.stop.signal});if(!r.ok)throw Error(T('ফাইল আনা যায়নি','Could not fetch the file'));
+  const name=decodeURIComponent(r.headers.get('X-Filename')||'video.mp4'),blob=await r.blob();
+  if(job.stop.signal.aborted)return;
+  const a=()=>{const u=URL.createObjectURL(blob);Object.assign(document.createElement('a'),{href:u,download:name}).click();setTimeout(()=>URL.revokeObjectURL(u),60000)};
+  save.onclick=a;
+  let stored=true;
+  try{await openTriDB();await dbRequest('readwrite',s=>s.put({id:crypto.randomUUID(),name,size:blob.size,type:blob.type,createdAt:Date.now(),blob}))}catch(e){stored=false;a()}
+  show(100,T('সম্পন্ন','Done'));
+  if(!stored)set('#complete p','লাইব্রেরিতে রাখা যায়নি। ডিভাইসে সেভ করুন।','Could not add to the library. Save it to your device.');
+  else set('#complete p','ভিডিওটি অ্যাপের লাইব্রেরিতে রাখা হয়েছে।','The file is in your app library.');
+  toast(T('ডাউনলোড সম্পন্ন','Download complete'));
+  if($('#progress.active'))go('complete','replace');
+ }catch(e){
+  if(!job.stop.signal.aborted){jobCancelled=true;$('#jobstatus').textContent=T('ব্যর্থ','Failed');$('#jobdesc').textContent=e.message;toast(T('ডাউনলোড ব্যর্থ','Download failed'))}
+ }finally{if(current===job)current=null}
+};
+window.cancelJob=()=>{if(!current)return;current.stop.abort();current=null;jobCancelled=true;$('#jobstatus').textContent=T('বাতিল হয়েছে','Cancelled');$('#jobdesc').textContent=''};
 })();
 </script>
 </body></html>
