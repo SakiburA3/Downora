@@ -1,10 +1,183 @@
 package app.trisave
 
 import android.app.*
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.*
+import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicInteger
 
-// Keeps the app alive and shows progress while a download runs.
+class Job(val title: String, val order: Int) {
+    @Volatile var status = "running"
+    @Volatile var progress = 0
+    @Volatile var error = ""
+    var file: File? = null
+}
+
+// Download code shared by the app screen and the share popup.
+object Engine {
+    val jobs = ConcurrentHashMap<String, Job>()
+    val pool = Executors.newCachedThreadPool()
+    // One download at a time; later ones wait in line.
+    private val queue = Executors.newSingleThreadExecutor()
+    private val counter = AtomicInteger((System.currentTimeMillis() % 1000000).toInt() + 100)
+    private var setup: Future<*>? = null
+    private var updated: Future<*>? = null
+
+    @Synchronized
+    fun ready(context: Context): Future<*> = setup ?: context.applicationContext.let { app ->
+        pool.submit {
+            YoutubeDL.getInstance().init(app)
+            // Remove the large FFmpeg files left by older versions.
+            File(app.noBackupFilesDir, "youtubedl-android/packages/ffmpeg").deleteRecursively()
+        }.also { first ->
+            setup = first
+            // Check for a new yt-dlp at most every 12 hours, so downloads rarely wait.
+            updated = pool.submit {
+                first.get()
+                val prefs = app.getSharedPreferences("app", 0)
+                if (System.currentTimeMillis() - prefs.getLong("updated", 0) > 12 * 60 * 60 * 1000) runCatching {
+                    YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.NIGHTLY)
+                    prefs.edit().putLong("updated", System.currentTimeMillis()).apply()
+                }
+            }
+        }
+    }
+
+    fun valid(url: String): Boolean {
+        val u = Uri.parse(url)
+        val h = u.host?.lowercase() ?: return false
+        return u.scheme in listOf("http", "https") &&
+            listOf("facebook.com", "fb.watch", "youtube.com", "youtu.be", "instagram.com").any { h == it || h.endsWith(".$it") }
+    }
+
+    private fun youtube(url: String) = Uri.parse(url).host.orEmpty().let { it.endsWith("youtube.com") || it == "youtu.be" }
+
+    private fun request(url: String, fast: Boolean) = YoutubeDLRequest(url).apply {
+        addOption("--no-playlist")
+        // Skips the web page and JavaScript steps, which are slow on a phone.
+        if (fast) addOption("--extractor-args", "youtube:player_skip=webpage,configs;player_client=android_vr")
+    }
+
+    private fun infoFile(context: Context, url: String) = File(context.cacheDir, "info-${url.hashCode()}.json")
+
+    // Full lookup. Must run on a background thread.
+    fun lookup(context: Context, url: String, processId: String? = null): JSONObject {
+        ready(context).get()
+        fun run(fast: Boolean): String {
+            val q = request(url, fast)
+            q.addOption("--dump-single-json")
+            return YoutubeDL.getInstance().execute(q, processId).out
+        }
+        val raw = if (youtube(url)) runCatching { run(true) }.getOrElse { run(false) } else run(false)
+        infoFile(context, url).writeText(raw)
+        return JSONObject(raw)
+    }
+
+    fun start(context: Context, url: String, quality: String, format: String, title: String, keepFile: Boolean): String {
+        val app = context.applicationContext
+        val id = UUID.randomUUID().toString()
+        val job = Job(title, counter.incrementAndGet())
+        jobs[id] = job
+        app.startForegroundService(Intent(app, DownloadService::class.java))
+        queue.execute {
+            if (job.status != "running") return@execute
+            val dir = File(app.cacheDir, "dl/$id")
+            try {
+                ready(app).get()
+                updated?.get()
+                fun build(fast: Boolean): YoutubeDLRequest {
+                    val r = request(url, fast)
+                    r.addOption("--max-filesize", "1G")
+                    r.addOption("-o", "${dir.absolutePath}/%(title).80B [%(id)s].%(ext)s")
+                    // "res" is the shorter side, so it also works for vertical videos.
+                    val res = if (quality.toIntOrNull() != null) "res:$quality," else ""
+                    when (format) {
+                        "mp3" -> { r.addOption("-f", "bestaudio/best"); r.addOption("-x"); r.addOption("--audio-format", "mp3") }
+                        "webm" -> { r.addOption("-f", "bv*[ext=webm]+ba[ext=webm]/b[ext=webm]"); if (res.isNotEmpty()) r.addOption("-S", res.dropLast(1)) }
+                        "mp4" -> { r.addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"); r.addOption("--merge-output-format", "mp4"); r.addOption("-S", "${res}vcodec:h264,acodec:m4a") }
+                        else -> { r.addOption("-f", "bv*+ba/b"); if (res.isNotEmpty()) r.addOption("-S", res.dropLast(1)) }
+                    }
+                    return r
+                }
+                fun attempt(r: YoutubeDLRequest) {
+                    YoutubeDL.getInstance().execute(r, id) { p, _, _ -> job.progress = p.toInt().coerceIn(0, 99) }
+                }
+                // YouTube: try the fast way first, then the normal way.
+                fun download() {
+                    if (youtube(url)) {
+                        try { attempt(build(true)); return } catch (e: Exception) {
+                            if (job.status != "running") throw e
+                            dir.deleteRecursively()
+                            job.progress = 0
+                        }
+                    }
+                    attempt(build(false))
+                }
+                val saved = infoFile(app, url)
+                if (!youtube(url) && saved.exists() && System.currentTimeMillis() - saved.lastModified() < 10 * 60 * 1000) {
+                    val r = build(false)
+                    r.addOption("--load-info-json", saved.absolutePath)
+                    try { attempt(r) } catch (e: Exception) {
+                        if (job.status != "running") throw e
+                        // The saved links may have expired: look the video up again.
+                        saved.delete()
+                        download()
+                    }
+                } else download()
+                if (job.status != "running") return@execute
+                val f = dir.listFiles()?.filter { it.extension !in listOf("part", "ytdl") }?.maxByOrNull { it.length() }
+                    ?: error("No file downloaded")
+                val uri = export(app, f)
+                job.file = f
+                job.progress = 100
+                job.status = "done"
+                DownloadService.result(app, job, uri, f.extension)
+            } catch (e: Exception) {
+                if (job.status == "running") {
+                    val m = e.message ?: "Failed"
+                    job.error = if ("429" in m || "not a bot" in m) "HTTP 429" else m.substringAfter("ERROR:").trim().take(250)
+                    job.status = "error"
+                    DownloadService.result(app, job, null, "")
+                }
+            } finally {
+                // The app screen still reads its file after the download ends.
+                if (!keepFile) dir.deleteRecursively()
+            }
+        }
+        return id
+    }
+
+    fun cancel(id: String) {
+        jobs[id]?.status = "cancelled"
+        YoutubeDL.getInstance().destroyProcessById(id)
+    }
+
+    private fun export(context: Context, f: File): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension)?.let { put(MediaStore.Downloads.MIME_TYPE, it) }
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Downora")
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Save failed")
+        resolver.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+        return uri
+    }
+}
+
+// Keeps the app alive and shows progress while downloads run.
 class DownloadService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var lock: PowerManager.WakeLock? = null
@@ -12,41 +185,42 @@ class DownloadService : Service() {
 
     override fun onBind(i: Intent?): IBinder? = null
 
-    private fun note(title: String, progress: Int?): Notification {
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val b = Notification.Builder(this, "downloads")
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
-            .setContentIntent(open)
-            .setOnlyAlertOnce(true)
-        if (progress != null) b.setProgress(100, progress, progress == 0).setOngoing(true)
-        else b.setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true)
-        return b.build()
-    }
-
     private val tick = object : Runnable {
-        var last: Job? = null
         override fun run() {
-            val job = Jobs.map.values.firstOrNull { it.status == "running" }
-            if (job != null) {
-                last = job
-                manager.notify(1, note("Downora: ${job.progress}%", job.progress))
-                handler.postDelayed(this, 1000)
-            } else {
-                when (last?.status) {
-                    "done" -> manager.notify(2, note("Download complete", null))
-                    "error" -> manager.notify(2, note("Download failed", null))
-                }
-                stopSelf()
-            }
+            val running = Engine.jobs.entries.filter { it.value.status == "running" }.sortedBy { it.value.order }
+            val current = running.firstOrNull() ?: return stopSelf()
+            manager.notify(1, progressNote(current.key, current.value, running.size - 1))
+            handler.postDelayed(this, 1000)
         }
     }
 
-    override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
-        manager.createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
-        startForeground(1, note("Downora", 0))
-        if (lock == null) lock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "downora:download").apply { acquire(60 * 60 * 1000L) }
+    private fun progressNote(id: String?, job: Job?, waiting: Int): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val progress = job?.progress ?: 0
+        val b = Notification.Builder(this, "downloads")
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(job?.title ?: "Downora")
+            .setContentText("$progress%" + if (waiting > 0) " • আরও $waiting টি অপেক্ষায়" else "")
+            .setContentIntent(open)
+            .setProgress(100, progress, progress == 0)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+        if (id != null) {
+            val stop = PendingIntent.getService(this, 1, Intent(this, DownloadService::class.java).putExtra("cancel", id),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(null, "বাতিল", stop).build())
+        }
+        return b.build()
+    }
+
+    override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
+        channel(this)
+        startForeground(1, progressNote(null, null, 0))
+        i?.getStringExtra("cancel")?.let { Engine.cancel(it) }
+        val l = lock ?: getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "downora:download")
+            .also { it.setReferenceCounted(false); lock = it }
+        l.acquire(60 * 60 * 1000L)
         handler.removeCallbacks(tick)
         handler.post(tick)
         return START_NOT_STICKY
@@ -55,5 +229,27 @@ class DownloadService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(tick)
         lock?.let { if (it.isHeld) it.release() }
+    }
+
+    companion object {
+        private fun channel(c: Context) = c.getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
+
+        // "Done" or "failed" message; tapping a finished one opens the file.
+        fun result(c: Context, job: Job, uri: Uri?, extension: String) {
+            channel(c)
+            val tap = if (uri != null) Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            else Intent(c, MainActivity::class.java)
+            val n = Notification.Builder(c, "downloads")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(if (uri != null) "ডাউনলোড সম্পন্ন" else "ডাউনলোড ব্যর্থ")
+                .setContentText(if (uri != null) job.title else job.error)
+                .setContentIntent(PendingIntent.getActivity(c, job.order, tap, PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true)
+                .build()
+            c.getSystemService(NotificationManager::class.java).notify(job.order, n)
+        }
     }
 }
