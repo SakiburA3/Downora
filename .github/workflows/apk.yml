@@ -12,6 +12,9 @@ jobs:
       - name: Arrange files
         run: |
           mkdir -p app/src/main/java/app/trisave app/src/main/assets/icons
+          mkdir -p app/src/main/res/drawable
+          cp ic_launcher.xml app/src/main/res/drawable/
+          cp DownloadService.kt app/src/main/java/app/trisave/
           cp app-build.gradle app/build.gradle
           cp AndroidManifest.xml app/src/main/
           cp MainActivity.kt app/src/main/java/app/trisave/
@@ -20,7 +23,16 @@ jobs:
           cp *.png app/src/main/assets/ || true
           cp *.png app/src/main/assets/icons/ || true
           sed -i '0,/<head>/s//<head><script src="bridge.js"><\/script>/' app/src/main/assets/index.html
+          sed -i 's/TriSave/Downora/g' app/src/main/assets/index.html app/src/main/assets/bridge.js
           grep -q bridge.js app/src/main/assets/index.html
-      - run: gradle assembleDebug
+      - name: Signing key
+        env:
+          KEY: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEY" || { echo "::error::KEYSTORE_BASE64 secret is missing"; exit 1; }
+          echo "$KEY" | base64 -d > app/release.p12
+      - run: gradle assembleRelease
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       - uses: actions/upload-artifact@v4
-        with: { name: TriSave-apk, path: app/build/outputs/apk/debug/*.apk }
+        with: { name: Downora-apk, path: app/build/outputs/apk/release/*.apk }
