@@ -21,6 +21,38 @@ import java.util.concurrent.atomic.AtomicInteger
 // English unless Bengali is selected in the app.
 fun tr(c: Context, en: String, bn: String) = if (c.getSharedPreferences("app", 0).getString("lang", "en") == "bn") bn else en
 
+// Remembers where each download was saved, so the Files page needs no second copy.
+object Library {
+    private fun prefs(c: Context) = c.getSharedPreferences("library", 0)
+
+    @Synchronized
+    fun add(c: Context, f: File, uri: Uri, fromShare: Boolean) {
+        val edit = prefs(c).edit().putString("media:${f.name}", "${f.length()}|$uri")
+        if (fromShare) {
+            val list = org.json.JSONArray(pending(c))
+            list.put(JSONObject().put("name", f.name).put("media", uri.toString()).put("size", f.length())
+                .put("type", MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension) ?: "video/mp4"))
+            edit.putString("pending", list.toString())
+        }
+        edit.apply()
+    }
+
+    fun pending(c: Context) = prefs(c).getString("pending", "[]") ?: "[]"
+
+    @Synchronized
+    fun done(c: Context, uri: String) {
+        val list = org.json.JSONArray(pending(c))
+        val rest = org.json.JSONArray()
+        for (n in 0 until list.length()) if (list.getJSONObject(n).getString("media") != uri) rest.put(list.getJSONObject(n))
+        prefs(c).edit().putString("pending", rest.toString()).apply()
+    }
+
+    fun find(c: Context, name: String, size: Long): String {
+        val saved = prefs(c).getString("media:$name", null) ?: return ""
+        return if (saved.substringBefore('|') == size.toString()) saved.substringAfter('|') else ""
+    }
+}
+
 class Job(val title: String, val order: Int) {
     @Volatile var status = "running"
     @Volatile var progress = 0
@@ -67,24 +99,28 @@ object Engine {
 
     private fun youtube(url: String) = Uri.parse(url).host.orEmpty().let { it.endsWith("youtube.com") || it == "youtu.be" }
 
-    private fun request(url: String, fast: Boolean) = YoutubeDLRequest(url).apply {
+    private fun request(url: String) = YoutubeDLRequest(url).apply {
         addOption("--no-playlist")
-        // Skips the web page and JavaScript steps, which are slow on a phone.
-        if (fast) addOption("--extractor-args", "youtube:player_skip=webpage,configs;player_client=android_vr")
+        addOption("--socket-timeout", "15")
     }
 
     private fun infoFile(context: Context, url: String) = File(context.cacheDir, "info-${url.hashCode()}.json")
 
+    private fun waitFirstUpdate(c: Context) {
+        if (c.getSharedPreferences("app", 0).getLong("updated", 0) == 0L) runCatching { updated?.get() }
+    }
+
     // Full lookup. Must run on a background thread.
     fun lookup(context: Context, url: String, processId: String? = null, cancelled: () -> Boolean = { false }): JSONObject {
         ready(context).get()
-        fun run(fast: Boolean): String {
+        waitFirstUpdate(context)
+        fun run(): String {
             check(!cancelled()) { "Cancelled" }
-            val q = request(url, fast)
+            val q = request(url)
             q.addOption("--dump-single-json")
             return YoutubeDL.getInstance().execute(q, processId).out
         }
-        val raw = if (youtube(url)) runCatching { run(true) }.getOrElse { run(false) } else run(false)
+        val raw = run()
         infoFile(context, url).writeText(raw)
         return JSONObject(raw)
     }
@@ -99,10 +135,15 @@ object Engine {
             if (job.status != "running") return@execute
             val dir = File(app.cacheDir, "dl/$id")
             try {
+                val prefs = app.getSharedPreferences("app", 0)
+                if (!keepFile && prefs.getBoolean("wifi", false) && app.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered)
+                    error(tr(app, "Wi-Fi only is on. Connect to Wi-Fi and tap Retry.", "শুধু Wi-Fi চালু আছে। Wi-Fi-তে যুক্ত হয়ে Retry চাপুন।"))
                 ready(app).get()
-                updated?.get()
-                fun build(fast: Boolean): YoutubeDLRequest {
-                    val r = request(url, fast)
+                waitFirstUpdate(app)
+                fun build(): YoutubeDLRequest {
+                    val r = request(url)
+                    r.addOption("-N", "4")
+                    r.addOption("--http-chunk-size", "10M")
                     r.addOption("--max-filesize", "1G")
                     r.addOption("-o", "${dir.absolutePath}/%(title).80B [%(id)s].%(ext)s")
                     // "res" is the shorter side, so it also works for vertical videos.
@@ -118,20 +159,19 @@ object Engine {
                 fun attempt(r: YoutubeDLRequest) {
                     YoutubeDL.getInstance().execute(r, id) { p, _, _ -> job.progress = p.toInt().coerceIn(0, 99) }
                 }
-                // YouTube: try the fast way first, then the normal way.
+                // If it fails, finish any pending update and try once more.
                 fun download() {
-                    if (youtube(url)) {
-                        try { attempt(build(true)); return } catch (e: Exception) {
-                            if (job.status != "running") throw e
-                            dir.deleteRecursively()
-                            job.progress = 0
-                        }
+                    try { attempt(build()) } catch (e: Exception) {
+                        if (job.status != "running") throw e
+                        dir.deleteRecursively()
+                        job.progress = 0
+                        runCatching { updated?.get() }
+                        attempt(build())
                     }
-                    attempt(build(false))
                 }
                 val saved = infoFile(app, url)
-                if (!youtube(url) && saved.exists() && System.currentTimeMillis() - saved.lastModified() < 10 * 60 * 1000) {
-                    val r = build(false)
+                if (saved.exists() && System.currentTimeMillis() - saved.lastModified() < 10 * 60 * 1000) {
+                    val r = build()
                     r.addOption("--load-info-json", saved.absolutePath)
                     try { attempt(r) } catch (e: Exception) {
                         if (job.status != "running") throw e
@@ -145,6 +185,7 @@ object Engine {
                     ?: error("No file downloaded")
                 val uri = export(app, f)
                 job.file = f
+                Library.add(app, f, uri, !keepFile)
                 job.progress = 100
                 job.status = "done"
                 DownloadService.result(app, job, uri, f.extension)
@@ -153,7 +194,7 @@ object Engine {
                     val m = e.message ?: "Failed"
                     job.error = if ("429" in m || "not a bot" in m) "HTTP 429" else m.substringAfter("ERROR:").trim().take(250)
                     job.status = "error"
-                    DownloadService.result(app, job, null, "")
+                    DownloadService.result(app, job, null, "", arrayOf(url, quality, format, title))
                 }
             } finally {
                 // The app screen still reads its file after the download ends.
@@ -204,7 +245,7 @@ class DownloadService : Service() {
         val b = Notification.Builder(this, "downloads")
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(job?.title ?: "Downora")
-            .setContentText("$progress%" + if (waiting > 0) tr(this, " • $waiting more waiting", " • আরও $waiting টি অপেক্ষায়") else "")
+            .setContentText((if (progress == 0) tr(this, "Preparing…", "প্রস্তুত হচ্ছে…") else "$progress%") + if (waiting > 0) tr(this, " • $waiting more waiting", " • আরও $waiting টি অপেক্ষায়") else "")
             .setContentIntent(open)
             .setProgress(100, progress, progress == 0)
             .setOnlyAlertOnce(true)
@@ -214,13 +255,22 @@ class DownloadService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             b.addAction(Notification.Action.Builder(null, tr(this, "Cancel", "বাতিল"), stop).build())
         }
+        if (getSharedPreferences("app", 0).contains("pref")) {
+            val ask = PendingIntent.getService(this, 2, Intent(this, DownloadService::class.java).putExtra("ask", true), PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(null, tr(this, "Ask next time", "পরেরবার জিজ্ঞেস করো"), ask).build())
+        }
         return b.build()
     }
 
     override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
         channel(this)
         startForeground(1, progressNote(null, null, 0))
+        if (i?.getBooleanExtra("ask", false) == true) getSharedPreferences("app", 0).edit().remove("pref").apply()
         i?.getStringExtra("cancel")?.let { Engine.cancel(it) }
+        i?.getStringArrayExtra("retry")?.let {
+            manager.cancel(i.getIntExtra("note", 0))
+            Engine.start(this, it[0], it[1], it[2], it[3], false)
+        }
         val l = lock ?: getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "downora:download")
             .also { it.setReferenceCounted(false); lock = it }
@@ -240,7 +290,7 @@ class DownloadService : Service() {
             .createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
 
         // "Done" or "failed" message; tapping a finished one opens the file.
-        fun result(c: Context, job: Job, uri: Uri?, extension: String) {
+        fun result(c: Context, job: Job, uri: Uri?, extension: String, retry: Array<String>? = null) {
             channel(c)
             val tap = if (uri != null) Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "*/*")
@@ -252,8 +302,13 @@ class DownloadService : Service() {
                 .setContentText(if (uri != null) job.file?.nameWithoutExtension ?: job.title else job.error)
                 .setContentIntent(PendingIntent.getActivity(c, job.order, tap, PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
-                .build()
-            c.getSystemService(NotificationManager::class.java).notify(job.order, n)
+            if (uri == null && retry != null) {
+                val again = PendingIntent.getForegroundService(c, job.order,
+                    Intent(c, DownloadService::class.java).putExtra("retry", retry).putExtra("note", job.order),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                n.addAction(Notification.Action.Builder(null, tr(c, "Retry", "আবার চেষ্টা"), again).build())
+            }
+            c.getSystemService(NotificationManager::class.java).notify(job.order, n.build())
         }
     }
 }

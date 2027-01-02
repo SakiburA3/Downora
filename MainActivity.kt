@@ -34,6 +34,8 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (jobs.values.none { it.status == "running" }) File(cacheDir, "dl").deleteRecursively()
+        // Remove the extra copies made by the previous version.
+        File(filesDir, "library").deleteRecursively()
         Engine.ready(this)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
         window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
@@ -50,6 +52,11 @@ class MainActivity : Activity() {
                     val f = jobs[path.removePrefix("/dl/")]?.file ?: return null
                     val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension) ?: "application/octet-stream"
                     return WebResourceResponse(type, null, 200, "OK", mapOf("X-Filename" to Uri.encode(f.name)), f.inputStream())
+                }
+                if (r.url.host == "appassets.androidplatform.net" && path.startsWith("/media/")) {
+                    val uri = r.url.lastPathSegment?.takeIf { it.startsWith("content://media/") } ?: return null
+                    val stream = runCatching { contentResolver.openInputStream(Uri.parse(uri)) }.getOrNull() ?: return null
+                    return WebResourceResponse(contentResolver.getType(Uri.parse(uri)) ?: "video/mp4", null, stream)
                 }
                 return loader.shouldInterceptRequest(r.url)
             }
@@ -75,7 +82,7 @@ class MainActivity : Activity() {
     // Picks up downloads made from the share popup while the app was in the background.
     override fun onResume() {
         super.onResume()
-        web.evaluateJavascript("window.__sync&&__sync()", null)
+        web.evaluateJavascript("window.__sync&&__sync();window.__files&&__files()", null)
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
@@ -87,6 +94,18 @@ class MainActivity : Activity() {
     override fun onBackPressed() { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
 
     inner class Bridge {
+        @JavascriptInterface
+        fun sharedFiles(): String = Library.pending(applicationContext)
+
+        @JavascriptInterface
+        fun sharedDone(uri: String) = Library.done(applicationContext, uri)
+
+        @JavascriptInterface
+        fun mediaFor(name: String, size: String): String = Library.find(applicationContext, name, size.toLongOrNull() ?: -1)
+
+        @JavascriptInterface
+        fun deleteMedia(uri: String) { runCatching { contentResolver.delete(Uri.parse(uri), null, null) } }
+
         @JavascriptInterface
         fun setLang(lang: String) {
             getSharedPreferences("app", 0).edit().putString("lang", lang).apply()

@@ -8,6 +8,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.graphics.BitmapFactory
+import android.widget.CheckBox
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,11 +79,12 @@ private fun fastYouTube(url: String): JSONObject? = runCatching {
         val list = streams.optJSONArray(key) ?: continue
         for (n in 0 until list.length()) {
             val f = list.getJSONObject(n)
-            if (f.optString("mimeType").startsWith("video/")) formats.put(f)
+            formats.put(f)
         }
     }
     if (formats.length() == 0) null
-    else JSONObject().put("title", reply.optJSONObject("videoDetails")?.optString("title").orEmpty()).put("formats", formats)
+    else JSONObject().put("thumbnail", reply.optJSONObject("videoDetails")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        ?.let { it.optJSONObject(it.length() - 1)?.optString("url") }.orEmpty()).put("title", reply.optJSONObject("videoDetails")?.optString("title").orEmpty()).put("formats", formats)
 }.getOrNull()
 
 // Popup shown over the other app when a link is shared to Downora.
@@ -94,6 +100,15 @@ class ShareActivity : Activity() {
         val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val url = Regex("https?://[^\\s<>\"']+").find(text)?.value
         if (url == null || !Engine.valid(url)) return close(tr(this, "This link is not supported", "এই লিংকটি সাপোর্ট করে না"))
+
+        // A remembered choice skips the popup.
+        getSharedPreferences("app", 0).getString("pref", null)?.split(":")?.let { (q, f) ->
+            return askThen {
+                Engine.start(applicationContext, url, q, f, "Video", false)
+                SharedHistory.add(applicationContext, url)
+                close(tr(this, "Download started", "ডাউনলোড শুরু হয়েছে"))
+            }
+        }
 
         dialog = builder().setTitle("Downora").setMessage(tr(this, "Checking qualities…", "কোয়ালিটি দেখা হচ্ছে…"))
             // For people who do not want to wait for the list.
@@ -140,19 +155,62 @@ class ShareActivity : Activity() {
         val found = sortedSetOf<Int>(reverseOrder())
         for (n in 0 until (formats?.length() ?: 0)) {
             val f = formats!!.getJSONObject(n)
-            if (f.optString("vcodec") == "none") continue
+            if (f.optString("vcodec") == "none" || f.optString("mimeType").startsWith("audio/")) continue
             val w = f.optInt("width")
             val h = f.optInt("height")
             val p = if (w > 0 && h > 0) minOf(w, h) else h
             if (p in 144..1080) found.add(p)
         }
-        val choices = found.map { Triple("${it}p  (MP4)", "$it", "mp4") }.toMutableList()
+        // Approximate size: the video stream plus the audio stream.
+        fun size(f: JSONObject) = f.optLong("contentLength", f.optLong("filesize", f.optLong("filesize_approx", 0)))
+        val all = (0 until (formats?.length() ?: 0)).map { formats!!.getJSONObject(it) }
+        val audio = all.filter { it.optString("vcodec") == "none" || it.optString("mimeType").startsWith("audio/") }
+            .maxOfOrNull { size(it) } ?: 0L
+        fun label(p: Int): String {
+            val video = all.filter { f ->
+                val w = f.optInt("width"); val h = f.optInt("height")
+                (if (w > 0 && h > 0) minOf(w, h) else h) == p
+            }.maxOfOrNull { size(it) } ?: 0L
+            return "${p}p  (MP4)" + if (video > 0) "  •  ~${(video + audio) / 1048576 + 1} MB" else ""
+        }
+        val choices = found.map { Triple(label(it), "$it", "mp4") }.toMutableList()
         if (found.isEmpty()) choices.add(Triple(tr(this, "Best quality (MP4)", "সেরা কোয়ালিটি (MP4)"), "best", "mp4"))
         choices.add(Triple(tr(this, "Audio only (MP3)", "শুধু অডিও (MP3)"), "best", "mp3"))
+        val prefs = getSharedPreferences("app", 0)
+        val always = CheckBox(this).apply { text = tr(this@ShareActivity, "Always use this choice", "সবসময় এটাই ব্যবহার করো") }
+        val wifi = CheckBox(this).apply {
+            text = tr(this@ShareActivity, "Download on Wi-Fi only", "শুধু Wi-Fi-তে ডাউনলোড")
+            isChecked = prefs.getBoolean("wifi", false)
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("wifi", on).apply() }
+        }
+        val options = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 0, 48, 0)
+            addView(always)
+            addView(wifi)
+        }
+        val image = ImageView(this).apply { adjustViewBounds = true; maxHeight = 400 }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 48, 48, 16)
+            addView(image)
+            addView(TextView(context).apply { text = title; textSize = 16f; maxLines = 2; setTextColor(0xFF222222.toInt()) })
+        }
+        val thumbnail = info.optString("thumbnail")
+        if (thumbnail.startsWith("https://")) Engine.pool.execute {
+            runCatching {
+                val c = URL(thumbnail).openConnection()
+                c.connectTimeout = 4000
+                c.readTimeout = 4000
+                val bitmap = c.getInputStream().use { BitmapFactory.decodeStream(it) }
+                runOnUiThread { image.setImageBitmap(bitmap) }
+            }
+        }
         dialog?.dismiss()
-        dialog = builder().setTitle(title)
+        dialog = builder().setCustomTitle(header).setView(options)
             .setItems(choices.map { it.first }.toTypedArray()) { _, n ->
                 val c = choices[n]
+                if (always.isChecked) prefs.edit().putString("pref", "${c.second}:${c.third}").apply()
                 askThen {
                     Engine.start(applicationContext, url, c.second, c.third, title, false)
                     SharedHistory.add(applicationContext, url)

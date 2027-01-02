@@ -30,6 +30,39 @@ window.__sync=()=>{
   }catch(e){}
 };
 addEventListener('load',window.__sync);
+// The Files page keeps only a link to each download, not a second copy of the video.
+const linkFiles=()=>{
+  const raw=window.dbRequest;
+  window.dbRequest=async(mode,action)=>{
+    let op,arg;
+    const rec=n=>v=>{op=n;arg=v};
+    try{action({get:rec('get'),put:rec('put'),delete:rec('delete'),getAll:rec('getAll')})}catch(e){op=null}
+    const find=()=>raw('readonly',s=>s.get(arg));
+    if(op==='put'){
+      const media=arg.media||(arg.blob&&Android.mediaFor(arg.name,String(arg.size)));
+      if(media){const{blob,...rest}=arg;return raw(mode,s=>s.put({...rest,media}))}
+    }
+    if(op==='get'){
+      const x=await find();
+      if(x?.media){const r=await real('/media/'+encodeURIComponent(x.media));if(!r.ok){toast(appLoc==='en-GB'?'File not found on this phone':'ফাইলটি ফোনে পাওয়া যায়নি');return}x.blob=await r.blob()}
+      return x;
+    }
+    if(op==='delete'){const x=await find();if(x?.media)Android.deleteMedia(x.media)}
+    return raw(mode,action);
+  };
+};
+// Adds share popup downloads to the Files page.
+window.__files=async()=>{
+  if(document.readyState!=='complete')return;
+  try{
+    const list=JSON.parse(Android.sharedFiles());
+    if(!list.length)return;
+    await openTriDB();
+    for(const f of list){await dbRequest('readwrite',s=>s.put({...f,id:'share-'+f.media,createdAt:Date.now()}));Android.sharedDone(f.media)}
+    window.renderFiles?.();
+  }catch(e){console.warn(e)}
+};
+addEventListener('load',()=>{linkFiles();window.__files()});
 // The app already saves every download to Download/TriSave.
 const click=HTMLAnchorElement.prototype.click;
 HTMLAnchorElement.prototype.click=function(){if(this.download&&this.href.startsWith('blob:'))return toast(appLoc==='en-GB'?'Saved in Download/TriSave':'Download/TriSave ফোল্ডারে আছে');click.call(this)};
