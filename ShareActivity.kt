@@ -138,6 +138,17 @@ class ShareActivity : Activity() {
             }
         }
 
+        // Facebook and Instagram are slow to look up, so download the best quality at once.
+        val link = Uri.parse(url).host.orEmpty().lowercase()
+        val youtube = link.endsWith("youtube.com") || link == "youtu.be"
+        if (!youtube && !getSharedPreferences("app", 0).getBoolean("askOther", false)) {
+            return askThen {
+                Engine.start(applicationContext, url, "1080", "mp4", "Video", false)
+                SharedHistory.add(applicationContext, url)
+                close(tr(this, "Download started", "ডাউনলোড শুরু হয়েছে"))
+            }
+        }
+
         dialog = builder().setTitle("Downora").setMessage(tr(this, "Checking qualities…", "কোয়ালিটি দেখা হচ্ছে…"))
             // For people who do not want to wait for the list.
             .setPositiveButton(tr(this, "Best quality now", "সেরা কোয়ালিটি এখনই")) { _, _ ->

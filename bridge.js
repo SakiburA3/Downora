@@ -88,6 +88,13 @@ const networkSetting=()=>{
   select.onchange=()=>Android.setWifiOnly(select.value==='1');
   show();addEventListener('focus',show);
   label.append(select);page.append(label);
+  // Off by default: shared Facebook and Instagram links download straight away.
+  const askLabel=document.createElement('label'),box=document.createElement('input');
+  askLabel.style.cssText='display:flex;gap:8px;align-items:center;margin:16px 0';
+  box.type='checkbox';box.checked=Android.getAskOther();
+  box.onchange=()=>Android.setAskOther(box.checked);
+  askLabel.append(box,en?'Ask quality for Facebook and Instagram':'Facebook ও Instagram-এ কোয়ালিটি জিজ্ঞেস করো');
+  page.append(askLabel);
 };
 addEventListener('load',()=>{linkFiles();window.__files();networkSetting()});
 // The app already saves every download to Download/TriSave.

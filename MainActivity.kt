@@ -95,6 +95,12 @@ class MainActivity : Activity() {
 
     inner class Bridge {
         @JavascriptInterface
+        fun getAskOther(): Boolean = getSharedPreferences("app", 0).getBoolean("askOther", false)
+
+        @JavascriptInterface
+        fun setAskOther(on: Boolean) { getSharedPreferences("app", 0).edit().putBoolean("askOther", on).apply() }
+
+        @JavascriptInterface
         fun getWifiOnly(): Boolean = getSharedPreferences("app", 0).getBoolean("wifi", true)
 
         @JavascriptInterface
