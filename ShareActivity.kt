@@ -49,8 +49,26 @@ object SharedHistory {
 }
 
 // Asks YouTube directly which qualities a video has. Much faster than starting yt-dlp.
-// Returns null if YouTube refuses, so the caller can fall back to yt-dlp.
-private fun fastYouTube(url: String): JSONObject? = runCatching {
+// On failure the result holds the reason, and the caller falls back to yt-dlp.
+private fun post(path: String, body: JSONObject, headers: Map<String, String>): JSONObject {
+    val c = URL("https://www.youtube.com/youtubei/v1/$path?prettyPrint=false").openConnection() as HttpURLConnection
+    c.connectTimeout = 3000
+    c.readTimeout = 3000
+    c.doOutput = true
+    c.setRequestProperty("Content-Type", "application/json")
+    headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+    c.outputStream.use { it.write(body.toString().toByteArray()) }
+    return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+}
+
+private class Client(val name: String, val number: String, val version: String, val model: String, val agent: String)
+
+private val clients = listOf(
+    Client("ANDROID_VR", "28", "1.65.10", "Quest 3", "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+    Client("IOS", "5", "21.02.3", "iPhone16,2", "com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
+)
+
+private fun fastYouTube(context: Context, url: String): Result<JSONObject>? {
     val u = Uri.parse(url)
     val host = u.host.orEmpty().lowercase()
     val parts = u.pathSegments
@@ -59,35 +77,43 @@ private fun fastYouTube(url: String): JSONObject? = runCatching {
         !host.endsWith("youtube.com") -> null
         parts.firstOrNull() in listOf("shorts", "live", "embed") -> parts.getOrNull(1)
         else -> u.getQueryParameter("v")
-    } ?: return@runCatching null
-    val version = "1.65.10"
-    val client = JSONObject().put("clientName", "ANDROID_VR").put("clientVersion", version)
-        .put("deviceMake", "Oculus").put("deviceModel", "Quest 3").put("androidSdkVersion", 32)
-        .put("osName", "Android").put("osVersion", "12L").put("hl", "en")
-    val body = JSONObject().put("context", JSONObject().put("client", client)).put("videoId", id)
-    val c = URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection() as HttpURLConnection
-    c.connectTimeout = 3000
-    c.readTimeout = 3000
-    c.doOutput = true
-    c.setRequestProperty("Content-Type", "application/json")
-    c.setRequestProperty("User-Agent", "com.google.android.apps.youtube.vr.oculus/$version (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip")
-    c.setRequestProperty("X-Youtube-Client-Name", "28")
-    c.setRequestProperty("X-Youtube-Client-Version", version)
-    c.outputStream.use { it.write(body.toString().toByteArray()) }
-    val reply = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-    val streams = reply.getJSONObject("streamingData")
-    val formats = JSONArray()
-    for (key in listOf("formats", "adaptiveFormats")) {
-        val list = streams.optJSONArray(key) ?: continue
-        for (n in 0 until list.length()) {
-            val f = list.getJSONObject(n)
-            formats.put(f)
+    } ?: return null
+
+    val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
+    fun ask(client: Client): JSONObject {
+        val info = JSONObject().put("clientName", client.name).put("clientVersion", client.version)
+            .put("deviceModel", client.model).put("hl", "en")
+        val headers = mutableMapOf("User-Agent" to client.agent, "X-Youtube-Client-Name" to client.number, "X-Youtube-Client-Version" to client.version)
+        // Without a visitor id YouTube often answers "confirm you're not a bot".
+        var visitor = prefs.getString("visitor", "").orEmpty()
+        if (visitor.isEmpty()) {
+            visitor = post("visitor_id", JSONObject().put("context", JSONObject().put("client", info)), headers)
+                .getJSONObject("responseContext").getString("visitorData")
+            prefs.edit().putString("visitor", visitor).apply()
         }
+        info.put("visitorData", visitor)
+        headers["X-Goog-Visitor-Id"] = visitor
+        val reply = post("player", JSONObject().put("context", JSONObject().put("client", info)).put("videoId", id), headers)
+        val streams = reply.optJSONObject("streamingData")
+        if (streams == null) {
+            prefs.edit().remove("visitor").apply()
+            error(reply.optJSONObject("playabilityStatus")?.optString("status") ?: "NO_DATA")
+        }
+        val formats = JSONArray()
+        for (key in listOf("formats", "adaptiveFormats")) {
+            val list = streams.optJSONArray(key) ?: continue
+            for (n in 0 until list.length()) formats.put(list.getJSONObject(n))
+        }
+        check((0 until formats.length()).any { formats.getJSONObject(it).optInt("height") > 0 }) { "NO_FORMATS" }
+        val details = reply.optJSONObject("videoDetails")
+        val pictures = details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        return JSONObject().put("title", details?.optString("title").orEmpty()).put("formats", formats)
+            .put("thumbnail", pictures?.optJSONObject(pictures.length() - 1)?.optString("url").orEmpty())
     }
-    if (formats.length() == 0) null
-    else JSONObject().put("thumbnail", reply.optJSONObject("videoDetails")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-        ?.let { it.optJSONObject(it.length() - 1)?.optString("url") }.orEmpty()).put("title", reply.optJSONObject("videoDetails")?.optString("title").orEmpty()).put("formats", formats)
-}.getOrNull()
+    var result = runCatching { ask(clients[0]) }
+    if (result.isFailure) result = runCatching { ask(clients[1]) }
+    return result
+}
 
 // Popup shown over the other app when a link is shared to Downora.
 class ShareActivity : Activity() {
@@ -128,7 +154,13 @@ class ShareActivity : Activity() {
         looking = true
         Engine.pool.execute {
             val result = runCatching {
-                fastYouTube(url) ?: Engine.lookup(applicationContext, url, lookupId) { isDestroyed }
+                val quick = fastYouTube(applicationContext, url)
+                // Show why the quick way failed, so that it can be fixed.
+                quick?.exceptionOrNull()?.let { e ->
+                    val reason = (e.message ?: e.javaClass.simpleName).take(40)
+                    runOnUiThread { if (!chosen) dialog?.setMessage(tr(this, "Taking longer… ($reason)", "একটু বেশি সময় লাগছে… ($reason)")) }
+                }
+                quick?.getOrNull() ?: Engine.lookup(applicationContext, url, lookupId) { isDestroyed }
             }
             looking = false
             runOnUiThread {
@@ -179,10 +211,12 @@ class ShareActivity : Activity() {
         if (found.isEmpty()) choices.add(Triple(tr(this, "Best quality (MP4)", "সেরা কোয়ালিটি (MP4)"), "best", "mp4"))
         choices.add(Triple(tr(this, "Audio only (MP3)", "শুধু অডিও (MP3)"), "best", "mp3"))
         val prefs = getSharedPreferences("app", 0)
-        val always = CheckBox(this).apply { text = tr(this@ShareActivity, "Always use this choice", "সবসময় এটাই ব্যবহার করো") }
+        val always = CheckBox(this).apply { text = tr(this@ShareActivity, "Always use this choice", "সবসময় এটাই ব্যবহার করো"); setTextColor(0xFF222222.toInt()) }
         val wifi = RadioGroup(this).apply {
             val only = RadioButton(context).apply { id = 1; text = tr(context, "Wi-Fi only", "শুধু Wi-Fi") }
             val data = RadioButton(context).apply { id = 2; text = tr(context, "Wi-Fi or mobile data", "Wi-Fi অথবা মোবাইল ডেটা") }
+            only.setTextColor(0xFF222222.toInt())
+            data.setTextColor(0xFF222222.toInt())
             addView(only)
             addView(data)
             check(if (prefs.getBoolean("wifi", true)) 1 else 2)
