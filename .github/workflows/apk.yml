@@ -15,6 +15,7 @@ jobs:
           mkdir -p app/src/main/res/drawable
           cp ic_launcher.xml app/src/main/res/drawable/
           cp DownloadService.kt app/src/main/java/app/trisave/
+          cp ShareActivity.kt app/src/main/java/app/trisave/
           cp app-build.gradle app/build.gradle
           cp AndroidManifest.xml app/src/main/
           cp MainActivity.kt app/src/main/java/app/trisave/
