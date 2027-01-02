@@ -15,6 +15,8 @@ window.fetch=async(path,opt={})=>{
   if(st.error==='HTTP 429')st.error=appLoc==='en-GB'?'YouTube is temporarily limiting your connection. Switch between Wi-Fi and mobile data, or try again later.':'YouTube সাময়িকভাবে আপনার সংযোগে সীমা দিয়েছে। Wi-Fi ও মোবাইল ডেটা বদলান, অথবা কিছুক্ষণ পরে চেষ্টা করুন।';
   return json(st);
 };
+// Tells the share popup and notifications which language to use.
+Android.setLang(localStorage.getItem('trisave_lang')==='bn'?'bn':'en');
 // Adds downloads made from the share popup to History.
 window.__sync=()=>{
   if(document.readyState!=='complete')return;
@@ -30,6 +32,6 @@ window.__sync=()=>{
 addEventListener('load',window.__sync);
 // The app already saves every download to Download/TriSave.
 const click=HTMLAnchorElement.prototype.click;
-HTMLAnchorElement.prototype.click=function(){if(this.download&&this.href.startsWith('blob:'))return toast('Download/TriSave ফোল্ডারে আছে');click.call(this)};
+HTMLAnchorElement.prototype.click=function(){if(this.download&&this.href.startsWith('blob:'))return toast(appLoc==='en-GB'?'Saved in Download/TriSave':'Download/TriSave ফোল্ডারে আছে');click.call(this)};
 if(navigator.serviceWorker)navigator.serviceWorker.register=()=>new Promise(()=>{});
 })();
