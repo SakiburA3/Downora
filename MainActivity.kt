@@ -208,7 +208,8 @@ class MainActivity : Activity() {
                     job.progress = 100
                     job.status = "done"
                 } catch (e: Exception) {
-                    if (job.status == "running") { job.error = e.message?.take(250) ?: "Failed"; job.status = "error" }
+                    if (job.status == "running") { val m = e.message ?: "Failed"
+                        job.error = if ("429" in m) "HTTP 429" else m.substringAfter("ERROR:").trim().take(250); job.status = "error" }
                 }
             }
             return id

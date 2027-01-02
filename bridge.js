@@ -11,7 +11,9 @@ window.fetch=async(path,opt={})=>{
   const [,,id,file]=p.split('/');
   if(file)return real('/dl/'+id,{signal:opt.signal});
   if(opt.method==='DELETE'){Android.cancel(id);return json({ok:true})}
-  return new Response(Android.status(id));
+  const st=JSON.parse(Android.status(id));
+  if(st.error==='HTTP 429')st.error=appLoc==='en-GB'?'YouTube is temporarily limiting your connection. Switch between Wi-Fi and mobile data, or try again later.':'YouTube সাময়িকভাবে আপনার সংযোগে সীমা দিয়েছে। Wi-Fi ও মোবাইল ডেটা বদলান, অথবা কিছুক্ষণ পরে চেষ্টা করুন।';
+  return json(st);
 };
 // The app already saves every download to Download/TriSave.
 const click=HTMLAnchorElement.prototype.click;
