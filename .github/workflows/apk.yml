@@ -25,6 +25,17 @@ jobs:
           sed -i '0,/<head>/s//<head><script src="bridge.js"><\/script>/' app/src/main/assets/index.html
           sed -i 's/TriSave/Downora/g' app/src/main/assets/index.html app/src/main/assets/bridge.js
           grep -q bridge.js app/src/main/assets/index.html
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jniLibs
+          key: ffmpeg-${{ hashFiles('build-ffmpeg.sh') }}
+      - name: Build small FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          bash build-ffmpeg.sh app/src/main/jniLibs/arm64-v8a
       - name: Signing key
         env:
           KEY: ${{ secrets.KEYSTORE_BASE64 }}
