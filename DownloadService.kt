@@ -249,7 +249,7 @@ class DownloadService : Service() {
             val n = Notification.Builder(c, "downloads")
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(if (uri != null) tr(c, "Download complete", "ডাউনলোড সম্পন্ন") else tr(c, "Download failed", "ডাউনলোড ব্যর্থ"))
-                .setContentText(if (uri != null) job.title else job.error)
+                .setContentText(if (uri != null) job.file?.nameWithoutExtension ?: job.title else job.error)
                 .setContentIntent(PendingIntent.getActivity(c, job.order, tap, PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
                 .build()
