@@ -48,7 +48,7 @@ class MainActivity : Activity() {
                 // Update in the background so that previews do not wait for it.
                 Jobs.updated = pool.submit {
                     first.get()
-                    runCatching { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE) }
+                    runCatching { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.NIGHTLY) }
                 }
             }
         }
@@ -187,8 +187,17 @@ class MainActivity : Activity() {
                         else -> r.addOption("-f", "bv*$h+ba/b$h")
                     }
                     if (job.status != "running") return@execute
-                    fun download() {
+                    fun attempt() {
                         YoutubeDL.getInstance().execute(r, id) { p, _, _ -> job.progress = p.toInt().coerceIn(0, 99) }
+                    }
+                    // If YouTube blocks the web page request, try once more without it.
+                    fun download() {
+                        try { attempt() } catch (e: Exception) {
+                            val m = e.message ?: ""
+                            if (job.status != "running" || ("429" !in m && "not a bot" !in m)) throw e
+                            r.addOption("--extractor-args", "youtube:player_skip=webpage,configs;player_client=android_vr,tv")
+                            attempt()
+                        }
                     }
                     val saved = infoFile(url)
                     if (saved.exists() && System.currentTimeMillis() - saved.lastModified() < 10 * 60 * 1000) {
@@ -209,7 +218,7 @@ class MainActivity : Activity() {
                     job.status = "done"
                 } catch (e: Exception) {
                     if (job.status == "running") { val m = e.message ?: "Failed"
-                        job.error = if ("429" in m) "HTTP 429" else m.substringAfter("ERROR:").trim().take(250); job.status = "error" }
+                        job.error = if ("429" in m || "not a bot" in m) "HTTP 429" else m.substringAfter("ERROR:").trim().take(250); job.status = "error" }
                 }
             }
             return id
