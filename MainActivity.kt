@@ -15,30 +15,38 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Future
 import java.util.concurrent.Executors
 
 private const val HOME = "https://appassets.androidplatform.net/assets/index.html"
+
+object Jobs {
+    val map = ConcurrentHashMap<String, Job>()
+    val pool = Executors.newCachedThreadPool()
+    var ready: Future<*>? = null
+}
 
 class Job { @Volatile var status = "running"; @Volatile var progress = 0; @Volatile var error = ""; var file: File? = null }
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private var picker: ValueCallback<Array<Uri>>? = null
-    private val jobs = ConcurrentHashMap<String, Job>()
-    private val pool = Executors.newCachedThreadPool()
-    private val setup = Executors.newSingleThreadExecutor()
-    private val ready by lazy {
-        setup.submit {
-            YoutubeDL.getInstance().init(applicationContext)
-            FFmpeg.getInstance().init(applicationContext)
-            runCatching { YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE) }
+    private val jobs = Jobs.map
+    private val pool = Jobs.pool
+    private val ready: Future<*>
+        get() = Jobs.ready ?: applicationContext.let { app ->
+            pool.submit {
+                YoutubeDL.getInstance().init(app)
+                FFmpeg.getInstance().init(app)
+                runCatching { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE) }
+            }.also { Jobs.ready = it }
         }
-    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        File(cacheDir, "dl").deleteRecursively()
+        if (jobs.values.none { it.status == "running" }) File(cacheDir, "dl").deleteRecursively()
         ready
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
         web = WebView(this)
         setContentView(web)
         web.settings.javaScriptEnabled = true
@@ -103,7 +111,7 @@ class MainActivity : Activity() {
     private fun export(f: File) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, f.name)
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TriSave")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Downora")
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Save failed")
         contentResolver.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
@@ -129,6 +137,7 @@ class MainActivity : Activity() {
             val id = UUID.randomUUID().toString()
             val job = Job()
             jobs[id] = job
+            startForegroundService(Intent(applicationContext, DownloadService::class.java))
             pool.execute {
                 val dir = File(cacheDir, "dl/$id")
                 try {
@@ -141,7 +150,7 @@ class MainActivity : Activity() {
                     when (format) {
                         "mp3" -> { r.addOption("-f", "bestaudio/best"); r.addOption("-x"); r.addOption("--audio-format", "mp3") }
                         "webm" -> r.addOption("-f", "bv*[ext=webm]$h+ba[ext=webm]/b[ext=webm]$h")
-                        "mp4" -> { r.addOption("-f", "bv*[ext=mp4]$h+ba[ext=m4a]/b[ext=mp4]$h/bv*$h+ba/b$h"); r.addOption("--merge-output-format", "mp4") }
+                        "mp4" -> { r.addOption("-f", "bv*[ext=mp4]$h+ba[ext=m4a]/b[ext=mp4]$h/bv*$h+ba/b$h"); r.addOption("--merge-output-format", "mp4"); r.addOption("-S", "vcodec:h264,acodec:m4a") }
                         else -> r.addOption("-f", "bv*$h+ba/b$h")
                     }
                     if (job.status != "running") return@execute
