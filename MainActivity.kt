@@ -88,6 +88,11 @@ class MainActivity : Activity() {
 
     inner class Bridge {
         @JavascriptInterface
+        fun setLang(lang: String) {
+            getSharedPreferences("app", 0).edit().putString("lang", lang).apply()
+        }
+
+        @JavascriptInterface
         fun takeHistory(): String = SharedHistory.take(applicationContext)
 
         @JavascriptInterface

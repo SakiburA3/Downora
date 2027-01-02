@@ -18,6 +18,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
 
+// English unless Bengali is selected in the app.
+fun tr(c: Context, en: String, bn: String) = if (c.getSharedPreferences("app", 0).getString("lang", "en") == "bn") bn else en
+
 class Job(val title: String, val order: Int) {
     @Volatile var status = "running"
     @Volatile var progress = 0
@@ -73,9 +76,10 @@ object Engine {
     private fun infoFile(context: Context, url: String) = File(context.cacheDir, "info-${url.hashCode()}.json")
 
     // Full lookup. Must run on a background thread.
-    fun lookup(context: Context, url: String, processId: String? = null): JSONObject {
+    fun lookup(context: Context, url: String, processId: String? = null, cancelled: () -> Boolean = { false }): JSONObject {
         ready(context).get()
         fun run(fast: Boolean): String {
+            check(!cancelled()) { "Cancelled" }
             val q = request(url, fast)
             q.addOption("--dump-single-json")
             return YoutubeDL.getInstance().execute(q, processId).out
@@ -200,7 +204,7 @@ class DownloadService : Service() {
         val b = Notification.Builder(this, "downloads")
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(job?.title ?: "Downora")
-            .setContentText("$progress%" + if (waiting > 0) " • আরও $waiting টি অপেক্ষায়" else "")
+            .setContentText("$progress%" + if (waiting > 0) tr(this, " • $waiting more waiting", " • আরও $waiting টি অপেক্ষায়") else "")
             .setContentIntent(open)
             .setProgress(100, progress, progress == 0)
             .setOnlyAlertOnce(true)
@@ -208,7 +212,7 @@ class DownloadService : Service() {
         if (id != null) {
             val stop = PendingIntent.getService(this, 1, Intent(this, DownloadService::class.java).putExtra("cancel", id),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            b.addAction(Notification.Action.Builder(null, "বাতিল", stop).build())
+            b.addAction(Notification.Action.Builder(null, tr(this, "Cancel", "বাতিল"), stop).build())
         }
         return b.build()
     }
@@ -244,7 +248,7 @@ class DownloadService : Service() {
             else Intent(c, MainActivity::class.java)
             val n = Notification.Builder(c, "downloads")
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle(if (uri != null) "ডাউনলোড সম্পন্ন" else "ডাউনলোড ব্যর্থ")
+                .setContentTitle(if (uri != null) tr(c, "Download complete", "ডাউনলোড সম্পন্ন") else tr(c, "Download failed", "ডাউনলোড ব্যর্থ"))
                 .setContentText(if (uri != null) job.title else job.error)
                 .setContentIntent(PendingIntent.getActivity(c, job.order, tap, PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
