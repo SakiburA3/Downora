@@ -133,18 +133,22 @@ object Engine {
         app.startForegroundService(Intent(app, DownloadService::class.java))
         queue.execute {
             if (job.status != "running") return@execute
+            val prefs = app.getSharedPreferences("app", 0)
+                var blocked = false
+                // Wi-Fi only is the default.
+                fun noWifi() = prefs.getBoolean("wifi", true) && app.getSystemService(android.net.ConnectivityManager::class.java).let { m ->
+                    m.getNetworkCapabilities(m.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) != true
+                }
+                val wifiMessage = tr(app, "Wi-Fi only is on. Connect to Wi-Fi, or allow mobile data in Settings.", "শুধু Wi-Fi চালু আছে। Wi-Fi-তে যুক্ত হও, অথবা Settings থেকে মোবাইল ডেটা চালু করো।")
             val dir = File(app.cacheDir, "dl/$id")
             try {
-                val prefs = app.getSharedPreferences("app", 0)
-                if (!keepFile && prefs.getBoolean("wifi", false) && app.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered)
-                    error(tr(app, "Wi-Fi only is on. Connect to Wi-Fi and tap Retry.", "শুধু Wi-Fi চালু আছে। Wi-Fi-তে যুক্ত হয়ে Retry চাপুন।"))
+                if (noWifi()) error(wifiMessage)
                 ready(app).get()
                 waitFirstUpdate(app)
                 fun build(): YoutubeDLRequest {
                     val r = request(url)
                     r.addOption("-N", "4")
                     r.addOption("--http-chunk-size", "10M")
-                    r.addOption("--max-filesize", "1G")
                     r.addOption("-o", "${dir.absolutePath}/%(title).80B [%(id)s].%(ext)s")
                     // "res" is the shorter side, so it also works for vertical videos.
                     val res = if (quality.toIntOrNull() != null) "res:$quality," else ""
@@ -157,12 +161,17 @@ object Engine {
                     return r
                 }
                 fun attempt(r: YoutubeDLRequest) {
-                    YoutubeDL.getInstance().execute(r, id) { p, _, _ -> job.progress = p.toInt().coerceIn(0, 99) }
+                    YoutubeDL.getInstance().execute(r, id) { p, _, _ ->
+                        job.progress = p.toInt().coerceIn(0, 99)
+                        // Stop if Wi-Fi drops, so that mobile data is not used.
+                        if (noWifi()) { blocked = true; YoutubeDL.getInstance().destroyProcessById(id) }
+                    }
+                    if (blocked) error(wifiMessage)
                 }
                 // If it fails, finish any pending update and try once more.
                 fun download() {
                     try { attempt(build()) } catch (e: Exception) {
-                        if (job.status != "running") throw e
+                        if (job.status != "running" || noWifi()) error(if (noWifi()) wifiMessage else e.message ?: "Failed")
                         dir.deleteRecursively()
                         job.progress = 0
                         runCatching { updated?.get() }
@@ -191,7 +200,7 @@ object Engine {
                 DownloadService.result(app, job, uri, f.extension)
             } catch (e: Exception) {
                 if (job.status == "running") {
-                    val m = e.message ?: "Failed"
+                    val m = if (noWifi() && prefs.getBoolean("wifi", true)) wifiMessage else e.message ?: "Failed"
                     job.error = if ("429" in m || "not a bot" in m) "HTTP 429" else m.substringAfter("ERROR:").trim().take(250)
                     job.status = "error"
                     DownloadService.result(app, job, null, "", arrayOf(url, quality, format, title))
@@ -274,7 +283,7 @@ class DownloadService : Service() {
         val l = lock ?: getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "downora:download")
             .also { it.setReferenceCounted(false); lock = it }
-        l.acquire(60 * 60 * 1000L)
+        l.acquire(6 * 60 * 60 * 1000L)
         handler.removeCallbacks(tick)
         handler.post(tick)
         return START_NOT_STICKY
@@ -307,6 +316,10 @@ class DownloadService : Service() {
                     Intent(c, DownloadService::class.java).putExtra("retry", retry).putExtra("note", job.order),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 n.addAction(Notification.Action.Builder(null, tr(c, "Retry", "আবার চেষ্টা"), again).build())
+            }
+            if (c.getSharedPreferences("app", 0).contains("pref")) {
+                val ask = PendingIntent.getForegroundService(c, 2, Intent(c, DownloadService::class.java).putExtra("ask", true), PendingIntent.FLAG_IMMUTABLE)
+                n.addAction(Notification.Action.Builder(null, tr(c, "Ask next time", "পরেরবার জিজ্ঞেস করো"), ask).build())
             }
             c.getSystemService(NotificationManager::class.java).notify(job.order, n.build())
         }

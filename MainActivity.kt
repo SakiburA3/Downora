@@ -95,6 +95,27 @@ class MainActivity : Activity() {
 
     inner class Bridge {
         @JavascriptInterface
+        fun getWifiOnly(): Boolean = getSharedPreferences("app", 0).getBoolean("wifi", true)
+
+        @JavascriptInterface
+        fun setWifiOnly(on: Boolean) { getSharedPreferences("app", 0).edit().putBoolean("wifi", on).apply() }
+
+        // The video is already saved, so the page only needs its details, not its bytes.
+        @JavascriptInterface
+        fun jobFile(id: String): String {
+            val f = jobs[id]?.file ?: return ""
+            val out = JSONObject().put("name", f.name).put("size", f.length())
+                .put("type", MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension) ?: "video/mp4")
+            f.delete()
+            return out.toString()
+        }
+
+        @JavascriptInterface
+        fun openMedia(uri: String) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(uri), contentResolver.getType(Uri.parse(uri)) ?: "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+        }
+
+        @JavascriptInterface
         fun sharedFiles(): String = Library.pending(applicationContext)
 
         @JavascriptInterface
@@ -129,7 +150,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun start(url: String, quality: String, format: String): String {
-            if (!Engine.valid(url) || jobs.values.any { it.status == "running" }) return ""
+            if (!Engine.valid(url)) return ""
             return Engine.start(applicationContext, url, quality, format, "Downora", true)
         }
 

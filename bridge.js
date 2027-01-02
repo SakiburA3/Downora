@@ -9,7 +9,13 @@ window.fetch=async(path,opt={})=>{
   if(p==='api/info')return new Promise(ok=>{waiting[++n]=d=>ok(json(d,d.error?502:200));Android.info(n,body.url)});
   if(p==='api/jobs'){const id=Android.start(body.url,body.quality,body.format);return id?json({id},202):json({error:'Busy or unsupported link'},429)}
   const [,,id,file]=p.split('/');
-  if(file)return real('/dl/'+id,{signal:opt.signal});
+  if(file){
+    const f=JSON.parse(Android.jobFile(id)||'null');
+    if(!f)return json({error:'Not found'},404);
+    // A stand-in with the real size, so large videos are never loaded into memory.
+    const blob=new Blob([],{type:f.type});Object.defineProperty(blob,'size',{value:f.size});
+    return{ok:true,headers:{get:()=>encodeURIComponent(f.name)},blob:async()=>blob};
+  }
   if(opt.method==='DELETE'){Android.cancel(id);return json({ok:true})}
   const st=JSON.parse(Android.status(id));
   if(st.error==='HTTP 429')st.error=appLoc==='en-GB'?'YouTube is temporarily limiting your connection. Switch between Wi-Fi and mobile data, or try again later.':'YouTube সাময়িকভাবে আপনার সংযোগে সীমা দিয়েছে। Wi-Fi ও মোবাইল ডেটা বদলান, অথবা কিছুক্ষণ পরে চেষ্টা করুন।';
@@ -32,7 +38,14 @@ window.__sync=()=>{
 addEventListener('load',window.__sync);
 // The Files page keeps only a link to each download, not a second copy of the video.
 const linkFiles=()=>{
-  const raw=window.dbRequest;
+  const raw=window.dbRequest,play=window.playVideo;
+  // Large videos open in the phone's video player.
+  window.playVideo=async id=>{
+    await openTriDB();
+    const x=await raw('readonly',s=>s.get(id));
+    if(x?.media&&x.size>300*1048576)return Android.openMedia(x.media);
+    return play?.(id);
+  };
   window.dbRequest=async(mode,action)=>{
     let op,arg;
     const rec=n=>v=>{op=n;arg=v};
@@ -62,7 +75,21 @@ window.__files=async()=>{
     window.renderFiles?.();
   }catch(e){console.warn(e)}
 };
-addEventListener('load',()=>{linkFiles();window.__files()});
+// Network choice on the Settings page.
+const networkSetting=()=>{
+  const page=document.querySelector('#settings');if(!page)return;
+  const en=appLoc==='en-GB',label=document.createElement('label'),select=document.createElement('select');
+  label.style.cssText='display:block;margin:16px 0';
+  label.textContent=en?'Download using':'ডাউনলোড হবে';
+  select.style.cssText='display:block;width:100%;margin-top:6px';
+  select.add(new Option(en?'Wi-Fi only':'শুধু Wi-Fi','1'));
+  select.add(new Option(en?'Wi-Fi or mobile data':'Wi-Fi অথবা মোবাইল ডেটা','0'));
+  const show=()=>select.value=Android.getWifiOnly()?'1':'0';
+  select.onchange=()=>Android.setWifiOnly(select.value==='1');
+  show();addEventListener('focus',show);
+  label.append(select);page.append(label);
+};
+addEventListener('load',()=>{linkFiles();window.__files();networkSetting()});
 // The app already saves every download to Download/TriSave.
 const click=HTMLAnchorElement.prototype.click;
 HTMLAnchorElement.prototype.click=function(){if(this.download&&this.href.startsWith('blob:'))return toast(appLoc==='en-GB'?'Saved in Download/TriSave':'Download/TriSave ফোল্ডারে আছে');click.call(this)};

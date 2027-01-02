@@ -12,6 +12,8 @@ import android.graphics.BitmapFactory
 import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
@@ -178,10 +180,13 @@ class ShareActivity : Activity() {
         choices.add(Triple(tr(this, "Audio only (MP3)", "শুধু অডিও (MP3)"), "best", "mp3"))
         val prefs = getSharedPreferences("app", 0)
         val always = CheckBox(this).apply { text = tr(this@ShareActivity, "Always use this choice", "সবসময় এটাই ব্যবহার করো") }
-        val wifi = CheckBox(this).apply {
-            text = tr(this@ShareActivity, "Download on Wi-Fi only", "শুধু Wi-Fi-তে ডাউনলোড")
-            isChecked = prefs.getBoolean("wifi", false)
-            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("wifi", on).apply() }
+        val wifi = RadioGroup(this).apply {
+            val only = RadioButton(context).apply { id = 1; text = tr(context, "Wi-Fi only", "শুধু Wi-Fi") }
+            val data = RadioButton(context).apply { id = 2; text = tr(context, "Wi-Fi or mobile data", "Wi-Fi অথবা মোবাইল ডেটা") }
+            addView(only)
+            addView(data)
+            check(if (prefs.getBoolean("wifi", true)) 1 else 2)
+            setOnCheckedChangeListener { _, n -> prefs.edit().putBoolean("wifi", n == 1).apply() }
         }
         val options = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
