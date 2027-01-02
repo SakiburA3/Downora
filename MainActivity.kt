@@ -8,7 +8,6 @@ import android.os.*
 import android.provider.MediaStore
 import android.webkit.*
 import androidx.webkit.WebViewAssetLoader
-import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONObject
@@ -42,7 +41,8 @@ class MainActivity : Activity() {
         get() = Jobs.ready ?: applicationContext.let { app ->
             pool.submit {
                 YoutubeDL.getInstance().init(app)
-                FFmpeg.getInstance().init(app)
+                // Remove the large FFmpeg files left by older versions.
+                File(app.noBackupFilesDir, "youtubedl-android/packages/ffmpeg").deleteRecursively()
             }.also { first ->
                 Jobs.ready = first
                 // Update in the background so that previews do not wait for it.
