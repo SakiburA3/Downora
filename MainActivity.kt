@@ -13,6 +13,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONObject
 import java.io.File
+import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Future
@@ -24,6 +25,7 @@ object Jobs {
     val map = ConcurrentHashMap<String, Job>()
     val pool = Executors.newCachedThreadPool()
     var ready: Future<*>? = null
+    var updated: Future<*>? = null
 }
 
 class Job { @Volatile var status = "running"; @Volatile var progress = 0; @Volatile var error = ""; var file: File? = null }
@@ -33,20 +35,43 @@ class MainActivity : Activity() {
     private var picker: ValueCallback<Array<Uri>>? = null
     private val jobs = Jobs.map
     private val pool = Jobs.pool
+    // Saved lookup result, so that the download does not have to repeat it.
+    private fun infoFile(url: String) = File(cacheDir, "info-${url.hashCode()}.json")
+
     private val ready: Future<*>
         get() = Jobs.ready ?: applicationContext.let { app ->
             pool.submit {
                 YoutubeDL.getInstance().init(app)
                 FFmpeg.getInstance().init(app)
-                runCatching { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE) }
-            }.also { Jobs.ready = it }
+            }.also { first ->
+                Jobs.ready = first
+                // Update in the background so that previews do not wait for it.
+                Jobs.updated = pool.submit {
+                    first.get()
+                    runCatching { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE) }
+                }
+            }
         }
+
+    // YouTube's oEmbed answers much faster than a full yt-dlp lookup.
+    private fun quickInfo(url: String): JSONObject? {
+        val h = Uri.parse(url).host?.lowercase() ?: return null
+        if (!h.endsWith("youtube.com") && h != "youtu.be") return null
+        return runCatching {
+            val c = URL("https://www.youtube.com/oembed?format=json&url=" + Uri.encode(url)).openConnection()
+            c.connectTimeout = 4000
+            c.readTimeout = 4000
+            val d = JSONObject(c.getInputStream().bufferedReader().use { it.readText() })
+            JSONObject().put("title", d.getString("title")).put("thumbnail", d.optString("thumbnail_url"))
+        }.getOrNull()
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (jobs.values.none { it.status == "running" }) File(cacheDir, "dl").deleteRecursively()
         ready
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+        window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         web = WebView(this)
         setContentView(web)
         web.settings.javaScriptEnabled = true
@@ -123,9 +148,16 @@ class MainActivity : Activity() {
             pool.execute {
                 val out = try {
                     require(valid(url)) { "Unsupported link" }
-                    ready.get()
-                    val i = YoutubeDL.getInstance().getInfo(url)
-                    JSONObject().put("title", i.title).put("thumbnail", i.thumbnail).put("duration", i.duration)
+                    quickInfo(url) ?: run {
+                        ready.get()
+                        val q = YoutubeDLRequest(url)
+                        q.addOption("--no-playlist")
+                        q.addOption("--dump-single-json")
+                        val raw = YoutubeDL.getInstance().execute(q).out
+                        val i = JSONObject(raw)
+                        infoFile(url).writeText(raw)
+                        JSONObject().put("title", i.optString("title")).put("thumbnail", i.optString("thumbnail")).put("duration", i.optDouble("duration", 0.0))
+                    }
                 } catch (e: Exception) { JSONObject().put("error", e.message?.take(250)) }
                 runOnUiThread { web.evaluateJavascript("window.__info($callback,$out)", null) }
             }
@@ -142,6 +174,7 @@ class MainActivity : Activity() {
                 val dir = File(cacheDir, "dl/$id")
                 try {
                     ready.get()
+                    Jobs.updated?.get()
                     val h = if (quality in listOf("1080", "720", "480", "360")) "[height<=$quality]" else ""
                     val r = YoutubeDLRequest(url)
                     r.addOption("--no-playlist")
@@ -154,7 +187,19 @@ class MainActivity : Activity() {
                         else -> r.addOption("-f", "bv*$h+ba/b$h")
                     }
                     if (job.status != "running") return@execute
-                    YoutubeDL.getInstance().execute(r, id) { p, _, _ -> job.progress = p.toInt().coerceIn(0, 99) }
+                    fun download() {
+                        YoutubeDL.getInstance().execute(r, id) { p, _, _ -> job.progress = p.toInt().coerceIn(0, 99) }
+                    }
+                    val saved = infoFile(url)
+                    if (saved.exists() && System.currentTimeMillis() - saved.lastModified() < 10 * 60 * 1000) {
+                        r.addOption("--load-info-json", saved.absolutePath)
+                        try { download() } catch (e: Exception) {
+                            if (job.status != "running") return@execute
+                            // The saved links may have expired: look the video up again.
+                            saved.delete()
+                            error("লিংকের মেয়াদ শেষ, আবার Download চাপুন")
+                        }
+                    } else download()
                     if (job.status != "running") return@execute
                     val f = dir.listFiles()?.filter { it.extension !in listOf("part", "ytdl") }?.maxByOrNull { it.length() }
                         ?: error("No file downloaded")

@@ -324,12 +324,12 @@ addEventListener('focus',()=>clip());clip();
 const $=s=>document.querySelector(s),T=(bn,en)=>appLoc==='en-GB'?en:bn;
 const set=(s,bn,en)=>{const e=$(s);if(e)e.textContent=T(bn,en)};
 set('#preview>.hint','শুধু নিজের বা অনুমতি থাকা ভিডিও ডাউনলোড করুন।','Only download videos you own or have permission to save.');
-set('#progress>.hint','ডাউনলোড শেষ না হওয়া পর্যন্ত অ্যাপটি খোলা রাখুন।','Keep the app open until the download finishes.');
+set('#progress>.hint','অন্য অ্যাপে গেলেও ডাউনলোড চলবে।','The download continues if you switch apps.');
 set('#complete .card h2','ডাউনলোড সম্পন্ন','Download complete');
 set('#complete p','ভিডিওটি অ্যাপের লাইব্রেরিতে রাখা হয়েছে।','The file is in your app library.');
 set('#files .card .desc','ডাউনলোড করা ভিডিও নিচে থাকবে। ডিভাইস থেকেও যোগ করতে পারেন।','Downloads appear below. You can also add files from your device.');
 set('#terms .card .desc:last-child','ডাউনলোড প্ল্যাটফর্মের পরিবর্তনে বন্ধ হতে পারে।','Downloads can stop working when a platform changes.');
-set('#privacy .card .desc','ডাউনলোডের জন্য ভিডিও URL TriSave সার্ভারে পাঠানো হয়। সার্ভারে ফাইল সাময়িকভাবে থাকে।','Video URLs are sent to the TriSave server, which holds files temporarily.');
+set('#privacy .card .desc','ভিডিও URL শুধু ডাউনলোডের কাজে ব্যবহার হয়। ফাইল আপনার ফোনেই থাকে।','Video URLs are used only for downloading. Files stay on your phone.');
 set('#privacy>.hint','প্রশ্ন থাকলে অ্যাপ নির্মাতার সাথে যোগাযোগ করুন।','Contact the app maker with any questions.');
 set('#about .statuspill','v1.1','v1.1');
 document.querySelectorAll('#platform .statuspill,#progress>.tile').forEach(e=>e.remove());
@@ -344,7 +344,7 @@ const post=(path,body)=>api(path,{method:'POST',headers:{'Content-Type':'applica
 const oldGo=window.go;let seq=0;
 window.go=(id,mode)=>{oldGo(id,mode);if(id==='preview')info()};
 async function info(){const n=++seq,url=lastUrl,box=$('#videopreview');box.style.background='';
- set('#previewmeta','তথ্য আনা হচ্ছে…','Fetching details…');set('#validationmsg','✓ লিংকের ফরম্যাট সঠিক।','✓ Valid link format.');
+ set('#previewmeta','ডাউনলোডের জন্য প্রস্তুত · শিরোনাম আসছে…','Ready to download · loading title…');set('#validationmsg','✓ লিংকের ফরম্যাট সঠিক।','✓ Valid link format.');
  try{const d=await post('api/info',{url});if(n!==seq)return;
   $('#previewtitle').textContent=d.title||url;
   $('#previewmeta').textContent=d.duration?Math.floor(d.duration/60)+':'+String(Math.floor(d.duration%60)).padStart(2,'0'):'';
@@ -388,6 +388,32 @@ window.enqueueDownload=async()=>{
  }finally{if(current===job)current=null}
 };
 window.cancelJob=()=>{if(!current)return;current.stop.abort();current=null;jobCancelled=true;$('#jobstatus').textContent=T('বাতিল হয়েছে','Cancelled');$('#jobdesc').textContent=''};
+})();
+</script>
+<script>
+// English text that the main dictionary misses
+(()=>{
+const M={"এই URL সমর্থিত নয়। Facebook, YouTube অথবা Instagram লিংক দিন।": "This URL is not supported. Use a Facebook, YouTube or Instagram link.", "সঠিক URL দিন (https:// দিয়ে শুরু করুন)।": "Enter a valid URL starting with https://", "✓ URL ফরম্যাট সঠিক। প্ল্যাটফর্ম: ": "✓ Valid URL. Platform: ", " ভিডিও লিংক শনাক্ত হয়েছে": " video link detected", "লিংক মুছে ফেলা হয়েছে": "Link cleared", "লিংক পেস্ট হয়েছে": "Link pasted", "ইনপুট বক্সে চাপ দিয়ে Paste নির্বাচন করুন": "Press the input box and choose Paste", "ডেমো কাজ বাতিল হয়েছে।": "Job cancelled.", "ফাইল সংরক্ষণ করা যায়নি": "Could not save the file", "কোনো ভিডিও পাওয়া যায়নি। উপরে থেকে ভিডিও যোগ করুন।": "No videos found. Add one above.", "এই ব্রাউজারে স্থানীয় লাইব্রেরি চালু করা যায়নি।": "The library could not be opened.", "নম্বর লিখুন": "Enter a number", "নাম পরিবর্তন হয়েছে": "Renamed", "শেয়ার করা যায়নি": "Could not share", "ফাইল মুছে ফেলা হয়েছে": "File deleted", " লিংক শেয়ার থেকে এসেছে — Preview করতে প্রস্তুত।": " link received from share.", "শেয়ার করা টেক্সটে সমর্থিত Facebook, YouTube বা Instagram লিংক পাওয়া যায়নি।": "No supported link found in the shared text.", "টি লিংক": " links", "ব্রাউজারে বরাদ্দ জায়গায় খালি: ": "Free space: ", "থামান": "Pause", "পেস্ট": "Paste", "📋 পেস্ট": "📋 Paste", "এগিয়ে যান →": "Continue →", "TriSave সম্পর্কে": "About TriSave", "গোপনীয়তা নীতি": "Privacy policy", "ডাউনলোড বাতিল": "Cancel download", "থেমে আছে": "Paused", "চালান": "Resume", "TRISAVE-এ স্বাগতম": "WELCOME TO TRISAVE", "আপনার ভিডিওর জায়গা": "A home for your videos", "আপনার লাইব্রেরি": "Your library", "পছন্দ": "Preferences", "অটো ক্লিপবোর্ড": "Auto clipboard", "প্রাইভেট মোড": "Private mode", "লো মেমোরি": "Low memory", "URL যাচাই": "URL check", "সবসময় চালু": "Always on", "সাউন্ড": "Sound", "ডাউনলোড সম্পন্ন": "Download complete", "ডাউনলোড ব্যর্থ": "Download failed", "ভিডিও": "Video", "ভাষা": "Language", "হিস্টোরি ও সেটিংস ": "History and settings "};
+const keys=Object.keys(M).filter(k=>k.length>11||k[0]===' ').sort((a,b)=>b.length-a.length),orig=new WeakMap();
+const tr=v=>{const t=v.trim();if(t==='বাংলা')return v;if(M[t])return v.replace(t,M[t]);
+ for(const k in M)if(t.startsWith(k+' ')&&/\d/.test(t))return v.replace(k,M[k]);
+ return keys.reduce((a,k)=>a.split(k).join(M[k]),v)};
+const run=()=>{const en=appLoc==='en-GB',w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let n;
+ while(n=w.nextNode()){if(n.parentElement.closest('script,style'))continue;
+  if(en){const v=tr(n.data);if(v!==n.data){orig.set(n,n.data);n.data=v}}}
+ if(en)document.querySelectorAll('[aria-label],[placeholder],[title]').forEach(e=>['aria-label','placeholder','title'].forEach(a=>{const v=e.getAttribute(a);if(v&&tr(v)!==v)e.setAttribute(a,tr(v))}))};
+new MutationObserver(run).observe(document.body,{subtree:true,childList:true,characterData:true});run();
+})();
+</script>
+<script>
+// Real numbers for the storage legend
+(()=>{
+const page=document.querySelector('#settings'),items=page.querySelectorAll('.legend span');
+const show=async()=>{if(!page.classList.contains('active'))return;let videos=0;
+ try{await openTriDB();(await dbRequest('readonly',s=>s.getAll())).forEach(v=>videos+=v.size||0)}catch(e){}
+ const other=Object.entries(localStorage).reduce((a,[k,v])=>a+(k.length+v.length)*2,0),en=appLoc==='en-GB';
+ [[en?'Videos':'ভিডিও',videos],[en?'History and settings':'হিস্টোরি ও সেটিংস',other]].forEach(([name,n],i)=>items[i].replaceChildren(document.createElement('i'),name+' '+fmtSize(n)))};
+new MutationObserver(show).observe(page,{attributes:true,attributeFilter:['class']});show();
 })();
 </script>
 </body></html>
