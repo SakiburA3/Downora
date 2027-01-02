@@ -9,8 +9,16 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.10.2' }
-      - run: |
-          cp index.html app/src/main/assets/
+      - name: Arrange files
+        run: |
+          mkdir -p app/src/main/java/app/trisave app/src/main/assets/icons
+          cp app-build.gradle app/build.gradle
+          cp AndroidManifest.xml app/src/main/
+          cp MainActivity.kt app/src/main/java/app/trisave/
+          cp bridge.js index.html app/src/main/assets/
+          cp manifest.webmanifest app/src/main/assets/ || true
+          cp *.png app/src/main/assets/ || true
+          cp *.png app/src/main/assets/icons/ || true
           sed -i '0,/<head>/s//<head><script src="bridge.js"><\/script>/' app/src/main/assets/index.html
           grep -q bridge.js app/src/main/assets/index.html
       - run: gradle assembleDebug
