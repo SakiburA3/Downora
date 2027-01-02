@@ -360,7 +360,7 @@ window.enqueueDownload=async()=>{
  if(wifi&&navigator.connection?.type==='cellular')return toast(T('মোবাইল ডেটায় ডাউনলোড বন্ধ আছে','Downloads are off on mobile data'));
  const job=current={stop:new AbortController()};
  jobPlatform=currentPlatform;jobCancelled=false;show(0,T('চলছে','Running'));
- $('#jobtitle').textContent=jobPlatform;$('#jobdesc').textContent=T('সার্ভারে ভিডিও প্রস্তুত হচ্ছে…','Preparing on the server…');go('progress');
+ $('#jobtitle').textContent=jobPlatform;$('#jobdesc').textContent=T('ভিডিও প্রস্তুত হচ্ছে…','Preparing your video…');go('progress');
  try{
   job.id=(await post('api/jobs',{url:lastUrl,quality:$('#quality').value,format:$('#format').value})).id;
   let fails=0;

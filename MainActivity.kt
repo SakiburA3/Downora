@@ -48,7 +48,12 @@ class MainActivity : Activity() {
                 // Update in the background so that previews do not wait for it.
                 Jobs.updated = pool.submit {
                     first.get()
-                    runCatching { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.NIGHTLY) }
+                    // Check for a new yt-dlp at most every 12 hours, so downloads rarely wait.
+                    val prefs = app.getSharedPreferences("app", 0)
+                    if (System.currentTimeMillis() - prefs.getLong("updated", 0) > 12 * 60 * 60 * 1000) runCatching {
+                        YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.NIGHTLY)
+                        prefs.edit().putLong("updated", System.currentTimeMillis()).apply()
+                    }
                 }
             }
         }
@@ -176,33 +181,42 @@ class MainActivity : Activity() {
                     ready.get()
                     Jobs.updated?.get()
                     val h = if (quality in listOf("1080", "720", "480", "360")) "[height<=$quality]" else ""
-                    val r = YoutubeDLRequest(url)
-                    r.addOption("--no-playlist")
-                    r.addOption("--max-filesize", "1G")
-                    r.addOption("-o", "${dir.absolutePath}/%(title).80B [%(id)s].%(ext)s")
-                    when (format) {
-                        "mp3" -> { r.addOption("-f", "bestaudio/best"); r.addOption("-x"); r.addOption("--audio-format", "mp3") }
-                        "webm" -> r.addOption("-f", "bv*[ext=webm]$h+ba[ext=webm]/b[ext=webm]$h")
-                        "mp4" -> { r.addOption("-f", "bv*[ext=mp4]$h+ba[ext=m4a]/b[ext=mp4]$h/bv*$h+ba/b$h"); r.addOption("--merge-output-format", "mp4"); r.addOption("-S", "vcodec:h264,acodec:m4a") }
-                        else -> r.addOption("-f", "bv*$h+ba/b$h")
+                    fun request(fast: Boolean): YoutubeDLRequest {
+                        val r = YoutubeDLRequest(url)
+                        r.addOption("--no-playlist")
+                        r.addOption("--max-filesize", "1G")
+                        r.addOption("-o", "${dir.absolutePath}/%(title).80B [%(id)s].%(ext)s")
+                        when (format) {
+                            "mp3" -> { r.addOption("-f", "bestaudio/best"); r.addOption("-x"); r.addOption("--audio-format", "mp3") }
+                            "webm" -> r.addOption("-f", "bv*[ext=webm]$h+ba[ext=webm]/b[ext=webm]$h")
+                            "mp4" -> { r.addOption("-f", "bv*[ext=mp4]$h+ba[ext=m4a]/b[ext=mp4]$h/bv*$h+ba/b$h"); r.addOption("--merge-output-format", "mp4"); r.addOption("-S", "vcodec:h264,acodec:m4a") }
+                            else -> r.addOption("-f", "bv*$h+ba/b$h")
+                        }
+                        // Skips the web page and JavaScript steps, which are slow on a phone.
+                        if (fast) r.addOption("--extractor-args", "youtube:player_skip=webpage,configs;player_client=android_vr")
+                        return r
                     }
+                    val youtube = Uri.parse(url).host.orEmpty().let { it.endsWith("youtube.com") || it == "youtu.be" }
                     if (job.status != "running") return@execute
-                    fun attempt() {
+                    fun attempt(r: YoutubeDLRequest) {
                         YoutubeDL.getInstance().execute(r, id) { p, _, _ -> job.progress = p.toInt().coerceIn(0, 99) }
                     }
-                    // If YouTube blocks the web page request, try once more without it.
+                    // YouTube: try the fast way first, then the normal way.
                     fun download() {
-                        try { attempt() } catch (e: Exception) {
-                            val m = e.message ?: ""
-                            if (job.status != "running" || ("429" !in m && "not a bot" !in m)) throw e
-                            r.addOption("--extractor-args", "youtube:player_skip=webpage,configs;player_client=android_vr,tv")
-                            attempt()
+                        if (youtube) {
+                            try { attempt(request(true)); return } catch (e: Exception) {
+                                if (job.status != "running") throw e
+                                dir.deleteRecursively()
+                                job.progress = 0
+                            }
                         }
+                        attempt(request(false))
                     }
                     val saved = infoFile(url)
-                    if (saved.exists() && System.currentTimeMillis() - saved.lastModified() < 10 * 60 * 1000) {
+                    if (!youtube && saved.exists() && System.currentTimeMillis() - saved.lastModified() < 10 * 60 * 1000) {
+                        val r = request(false)
                         r.addOption("--load-info-json", saved.absolutePath)
-                        try { download() } catch (e: Exception) {
+                        try { attempt(r) } catch (e: Exception) {
                             if (job.status != "running") return@execute
                             // The saved links may have expired: look the video up again.
                             saved.delete()

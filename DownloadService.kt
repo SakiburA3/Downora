@@ -34,8 +34,8 @@ class DownloadService : Service() {
                 handler.postDelayed(this, 1000)
             } else {
                 when (last?.status) {
-                    "done" -> manager.notify(2, note("ডাউনলোড সম্পন্ন", null))
-                    "error" -> manager.notify(2, note("ডাউনলোড ব্যর্থ", null))
+                    "done" -> manager.notify(2, note("Download complete", null))
+                    "error" -> manager.notify(2, note("Download failed", null))
                 }
                 stopSelf()
             }
